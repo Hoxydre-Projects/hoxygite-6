@@ -3,7 +3,8 @@
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // « Sans animation » demandé pour ce site : tout se pose, rien ne bouge.
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches || "calme" in document.documentElement.dataset;
   const el = (tag, props = {}, ...children) => {
     const node = Object.assign(document.createElement(tag), props);
     node.append(...children);
@@ -1413,5 +1414,160 @@
       seen = true;
       show(true);
     }, { passive: true });
+  }
+
+  const vise = (hash) => {
+    if (hash.length < 2) return null;
+    try { return document.getElementById(decodeURIComponent(hash.slice(1))); } catch { return document.getElementById(hash.slice(1)); }
+  };
+  /* Lien vers un endroit de la même page : on y est tout de suite, avec un court fondu. En défilant
+     jusque-là, on rejouait chaque scène épinglée traversée. */
+  addEventListener("click", (e) => {
+    const a = e.target.closest?.('a[href*="#"]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.target === "_blank") return;
+    const url = new URL(a.href, location.href);
+    if (url.pathname !== location.pathname || !vise(url.hash)) return;
+    // Le navigateur fait le saut lui-même : la touche Tab repart de la section, « retour » aussi.
+    const root = document.documentElement;
+    root.style.scrollBehavior = "auto";
+    setTimeout(() => (root.style.scrollBehavior = ""), 60);
+    if (!calm) $("main")?.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 320, easing: "ease-out" });
+  });
+
+  /* Ce qui se clique répond au curseur : il est attiré de quelques pixels et s'enfonce au clic. */
+  const souris = matchMedia("(hover: hover) and (pointer: fine)").matches;
+  if (!calm && souris) {
+    const pose = new Map(); // élément -> { x, y, vx, vy } ; vide au repos, rien ne reste sur la page
+    let tenu = null, but = [0, 0], tourne = false;
+    const pas = () => {
+      pose.forEach((p, x) => {
+        const [gx, gy] = x === tenu ? but : [0, 0];
+        p.vx = (p.vx + (gx - p.x) * 0.14) * 0.72;
+        p.vy = (p.vy + (gy - p.y) * 0.14) * 0.72;
+        p.x += p.vx;
+        p.y += p.vy;
+        x.style.translate = `${p.x.toFixed(2)}px ${p.y.toFixed(2)}px`;
+        if (x === tenu || Math.abs(p.x) + Math.abs(p.y) + Math.abs(p.vx) + Math.abs(p.vy) > 0.1) return;
+        x.style.translate = "";
+        pose.delete(x);
+      });
+      tourne = pose.size > 0;
+      if (tourne) requestAnimationFrame(pas);
+    };
+    addEventListener("pointermove", (e) => {
+      const x = e.target.closest?.("main a, main button, main label, main [role=button], .site-header .btn");
+      if (x !== tenu) {
+        const libre = x && x.offsetWidth <= 420 && x.offsetHeight <= 220 && getComputedStyle(x).display !== "inline";
+        // Un élément qui se déplace déjà par sa propre règle garde la sienne
+        tenu = libre && (pose.has(x) || getComputedStyle(x).translate === "none") ? x : null;
+        if (tenu && !pose.has(tenu)) pose.set(tenu, { x: 0, y: 0, vx: 0, vy: 0 });
+      }
+      if (!tenu) return;
+      const r = tenu.getBoundingClientRect(), p = pose.get(tenu);
+      const d = (v, milieu, taille) => Math.max(-6, Math.min(6, ((v - milieu) / taille) * 14));
+      but = [d(e.clientX, r.left - p.x + r.width / 2, r.width), d(e.clientY, r.top - p.y + r.height / 2, r.height)];
+      if (!tourne) { tourne = true; requestAnimationFrame(pas); }
+    }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", () => (tenu = null));
+    addEventListener("pointerdown", () => tenu?.animate([{ scale: 0.95 }, { scale: 1 }], { duration: 240, easing: "ease-out" }));
+  }
+
+  /* Défilement à la molette avec de l'inertie, comme les sites primés. Le vrai défilement du navigateur
+     bouge : scènes épinglées, ancres, clavier, barre et doigt gardent leur comportement. */
+  const racine = document.documentElement;
+  if (!calm && souris && getComputedStyle(racine).scrollSnapType === "none") {
+    let but = null, ici = 0, avant = 0;
+    const lache = () => (but = null);
+    const defile = (n) => { // une liste, une carte ou une fenêtre qui défile seule garde sa molette
+      if (n === document.body || n === racine || !(n instanceof Element)) return false;
+      return n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY);
+    };
+    const pas = (t) => {
+      if (but === null) return;
+      const ecart = scrollY - ici;
+      if (Math.abs(ecart) > innerHeight) return lache(); // quelqu'un d'autre a déplacé la page
+      if (Math.abs(ecart) > 3) { ici += ecart; but += ecart; } // le navigateur recale une page qui grandit
+      ici += (but - ici) * (1 - Math.exp(-Math.min(64, Math.max(0, t - avant)) / 110));
+      avant = t;
+      if (Math.abs(but - ici) < 0.5) ici = but;
+      scrollTo({ top: ici, behavior: "instant" });
+      if (ici === but) return lache();
+      requestAnimationFrame(pas);
+    };
+    addEventListener("wheel", (e) => {
+      if (e.defaultPrevented || !e.cancelable || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if ($("dialog[open]") || e.composedPath().some(defile) || racine.scrollHeight <= innerHeight) return;
+      if (/hidden|clip/.test(getComputedStyle(racine).overflowY)) return; // page bloquée par un menu ou une ouverture
+      e.preventDefault();
+      const neuf = but === null;
+      if (neuf) { but = ici = scrollY; avant = performance.now(); }
+      but = Math.max(0, Math.min(racine.scrollHeight - innerHeight, but + e.deltaY * [1, 33, innerHeight][e.deltaMode]));
+      if (neuf) requestAnimationFrame(pas);
+    }, { passive: false });
+    ["keydown", "pointerdown", "hashchange", "popstate"].forEach((x) => addEventListener(x, lache, { passive: true }));
+    addEventListener("click", (e) => { if (e.target.closest?.('a[href*="#"]')) lache(); }, true);
+  }
+
+  /* Où en est le visiteur : un trait en haut de page, et la rubrique du menu qu'il lit. */
+  if (racine.scrollHeight > innerHeight * 2.5) {
+    const trait = el("div", { className: "avancee" });
+    trait.setAttribute("aria-hidden", "true");
+    document.body.append(trait);
+    const liens = (nav ? $$('a[href*="#"]', nav) : []).map((a) => {
+      const url = new URL(a.href, location.href);
+      return { a, cible: url.pathname === location.pathname && vise(url.hash) };
+    }).filter((x) => x.cible);
+    let prevu = false;
+    const lire = () => {
+      prevu = false;
+      const long = racine.scrollHeight - innerHeight;
+      trait.style.transform = `scaleX(${long > 0 ? Math.min(1, scrollY / long).toFixed(4) : 0})`;
+      let vu = null;
+      liens.forEach((x) => { if (x.cible.getBoundingClientRect().top <= innerHeight * 0.4) vu = x; });
+      liens.forEach((x) => {
+        if (x === vu) x.a.setAttribute("aria-current", "true");
+        else if (x.a.getAttribute("aria-current") === "true") x.a.removeAttribute("aria-current");
+      });
+    };
+    const demande = () => { if (!prevu) { prevu = true; requestAnimationFrame(lire); } };
+    addEventListener("scroll", demande, { passive: true });
+    addEventListener("resize", demande);
+    lire();
+  }
+
+  /* Un prix ou un grand chiffre arrive en roulant, chiffre par chiffre ; ensuite le texte redevient
+     un texte ordinaire. Une scène peut aussi écrire roule(element, "39 €") : il roule vers sa valeur. */
+  window.roule = (x, said) => {
+    if (!x) return;
+    x.dataset.dit ??= x.textContent;
+    roll(x, String(said));
+  };
+  const NOMBRE = /^[+\-−≈~]?\s*(?:€|\$)?\s*\d[\d\s.,]*\s*(?:€|\$|%|h|j|min|km|m²|ans?|k|\+|×|x)?\s*(?:\/\s*\S+)?$/i;
+  if (!calm) {
+    const arrive = new IntersectionObserver((vus) => vus.forEach(({ isIntersecting, target: x }) => {
+      if (!isIntersecting) return;
+      arrive.unobserve(x);
+      const dit = x.textContent;
+      if (x.children.length || !NOMBRE.test(dit.trim())) return; // changé entre-temps par la page
+      const montre = el("span", { className: "roule" });
+      montre.setAttribute("aria-hidden", "true");
+      let rang = 0;
+      montre.append(...[...dit].map((c) => {
+        if (!/\d/.test(c)) return c;
+        const suite = Array.from({ length: +c + 11 }, (_, n) => el("span", { textContent: String(n % 10) }));
+        const col = el("span", { className: "chiffre" }, ...suite);
+        col.animate([{ transform: "translateY(0)" }, { transform: `translateY(${-100 + 100 / suite.length}%)` }],
+          { duration: 900 + rang * 120, delay: rang * 50, easing: "cubic-bezier(.16,1,.3,1)", fill: "both" });
+        rang += 1;
+        return el("span", { className: "fente" }, col);
+      }));
+      x.replaceChildren(el("span", { className: "biblio-lu", textContent: dit }), montre);
+      setTimeout(() => { if (montre.isConnected) x.textContent = dit; }, 1000 + rang * 170);
+    }));
+    $$("main :is(dd, p, span, strong, b, em, h2, h3, div, td)").forEach((x) => {
+      if (x.children.length || x.textContent.length > 14 || !NOMBRE.test(x.textContent.trim())) return;
+      if (x.closest("[data-biblio], [data-moments], [data-metier], [aria-live], .crans") || parseFloat(getComputedStyle(x).fontSize) < 26) return;
+      arrive.observe(x);
+    });
   }
 })();
